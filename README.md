@@ -235,10 +235,43 @@ app/schemas.py       request/response shapes (Pydantic)
 app/security.py      bcrypt, JWTs, refresh tokens
 app/deps.py          database session, current user, admin and approver checks
 app/routers/         auth, events, venues, me, admin, traffic, discovery (sources; found events to review, CC-71), crews (CC-74),
-                     issues (CC-84), photos (signed links, CC-76), approvals (approvers and the photo queue, CC-91)
+                     issues (CC-84), photos (signed links, CC-76), approvals (approvers and the photo queue, CC-91),
+                     console (Growth Console), journal, polls (CC-297), seo, venue_suggestions (CC-209)
 app/crewplans.py     plans shared with crews, and who's been (CC-75, CC-93)
 app/photos.py        "I've been" photos: re-saved as JPEG (CC-197), Rekognition checks, private storage, signed links, the hourly sweep (CC-76)
 app/event_images.py  event photos: normalised to WebP, stored in the event-images bucket, served at /event-images/* (CC-250)
+app/health.py        the API's own health numbers for the admin Site health page: request timings and database checks, no CloudWatch (CC-244)
+app/seo.py           plain-HTML pages search engines can read: /e/<id>-<title> event pages, sitemap, robots.txt (CC-108)
+app/roundups.py      roundup pages at /chicago/<slug> ("free things to do in Chicago"), a rule over live events plus an editable intro (CC-109)
+app/pageheaders.py   the CSP and frame headers on the HTML pages the API renders itself (CC-287)
+app/mail.py          the site's own emails (confirm, reset, notices, invites, recap), sent by SES or written to the log locally
+app/emailcaps.py     every cap on how many emails one address gets or one account causes (CC-184)
+app/visibility.py    what the public can see: approved events whose publish time has arrived
+app/stats.py         the admin Stats page: sign-ups and member activity by week, members only, totals only (CC-67)
+app/consolestats.py  one week of counts for the owner's Growth Console (CC-240)
+app/traffic.py       cookie-free traffic counting: daily totals and hashed visitor days (CC-68)
+app/picks.py         the owner's picks shown as dolphins on event cards (CC-66)
+app/takes.py         takes: a Cultural Journal entry's three words and recommendation, shared on an event's page (CC-112, CC-172)
+app/polls.py         crew date polls: options, ticks, the best three, locking one in (CC-297)
+app/icsfile.py       "Add to calendar": an event as an .ics file (CC-170)
+app/jira.py          a narrow Jira Cloud adapter: an admin turns a member's report into a ticket (CC-241)
+app/ratelimit.py     in-memory limiter for login and register, and failed sign-ins per account (CC-191)
+app/bodylimit.py     refuses request bodies over 1 MB before they're read (CC-190)
+app/autoreject.py    rules that save a member's matching submission as rejected (CC-100)
+app/websites.py      venue websites: checked, normalised and suggested, admin only (CC-213)
+app/addresses.py     venue street addresses: three fields, public, set by an admin (CC-218)
+app/areas.py         which filter area and which side of town a neighborhood belongs to (CC-73)
+app/categories.py    the three event categories, and opera as a flag on a Music event (CC-125, CC-133)
+app/clock.py         the one clock: Chicago's day, UTC timestamps; tests freeze it (CC-276)
+app/csvsafe.py       CSV cells that a spreadsheet reads as data, never a formula (CC-199)
+app/db.py            the SQLAlchemy base class and engine setup
+app/fromlink.py      suggest an event by its link: read the page, send back a draft (CC-124)
+app/venuelink.py     add a venue by its website: read the page, send back a draft (CC-222)
+app/venuereview.py   a venue a member's submission adds stays hidden until an event there is approved (CC-188)
+app/venuesuggestions.py  members suggest a venue's calendar link; admins accept or decline (CC-209)
+app/housekeeping.py  the nightly clean-up of sign-in sessions and emailed links (CC-204)
+app/keys.py          one secret per purpose: photo links, visitor hashing, sign-in (CC-204)
+app/passwords.py     the common-password check on new passwords (CC-191)
 alembic/             migrations
 app/seeding.py       loads seed/events.json into a database (local development and tests)
 scripts/seed.py      import seed/events.json
