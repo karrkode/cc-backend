@@ -23,6 +23,7 @@ Reading as little as possible (agreed with the product owner):
   (1, 2, 4, 8... days, up to 60). Check now still runs it. A page that can't be fetched costs nothing, so that's tomorrow.
 """
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
@@ -32,6 +33,7 @@ from ..clock import chicago_day, utcnow
 from ..models import DiscoveredItem, DiscoveryCheck, DiscoverySource, Event
 from ..photos import sweep
 from . import fetch as web
+from . import spektrix
 from .budget import alert_if_short, best_first, budget_state, strong_room
 from .hours import apply_open_hours, apply_show_times, link_venue
 from .jsonld import complete, events_in
@@ -183,7 +185,7 @@ def check_source(db, source: DiscoverySource, client, today: date) -> Outcome:
 
 def read_event_page(db, client, item: DiscoveredItem, today: date, mark: str) -> tuple[DiscoverySource, Outcome]:
     """Read one found event's own page (its schema.org data first, Claude only when that's incomplete) and store what it says."""
-    source, out, festival = db.get(DiscoverySource, item.source_id), Outcome(status="ok"), False
+    source, out, festival, blank, spx_read = db.get(DiscoverySource, item.source_id), Outcome(status="ok"), False, False, False
     wants = wants_dates(item)
     try:
         if not on_source_site(item.url, source):  # CC-189: a link stored before these were limited to the source's site
@@ -192,10 +194,27 @@ def read_event_page(db, client, item: DiscoveredItem, today: date, mark: str) ->
         note_addresses(db, source, page.text)  # CC-218
         data = events_in(page.text, page.url, source.kind.value)
         same = [e for e in data if norm_title(e.title) == norm_title(item.title)] or (data if len(data) == 1 else [])
-        if same and complete(same[0]):  # the page's own event data: no AI needed
+        link = spektrix.read(page, source.kind.value, item.title, _same_show)  # CC-328: a page JavaScript fills in: no dates in its HTML
+        text, _ = page_text(page.text, page.url)
+        if link is not None:
+            item.spektrix_looked_at = utcnow()
+            same = [e for e in link[:1] if e.performances]
+            for e in same:
+                e.title = item.title  # the same item, whatever Spektrix calls the show
+            if same:
+                out.notes.append("read from Spektrix Link: no AI needed")
+                spx_read = True
+            else:
+                out.notes.append("Spektrix Link lists no dates for this show")
+                blank = True  # its page has nothing more to look at
+                _say_why(item, wants, "Its page is Spektrix Link, which lists no dates for this show")
+        elif same and complete(same[0]):  # the page's own event data: no AI needed
             out.notes.append("read from the page's event data")
+        elif not text.strip():  # CC-328: nothing for Claude to read: it would be paid to read a blank page
+            blank = True
+            out.notes.append(BLANK_NOTE)
+            _say_why(item, wants, BLANK_NOTE)
         else:
-            text, _ = page_text(page.text, page.url)
             reading, tin, tout = read_page(client, source.name, source.kind.value, page.url, text, today, OWN_PAGE_NOTE, item.title)
             out.pages_read += 1; out.tokens_in += tin; out.tokens_out += tout
             works = _works_of(reading.events, item.title)
@@ -207,9 +226,13 @@ def read_event_page(db, client, item: DiscoveredItem, today: date, mark: str) ->
         for e in same[:1]:
             e.url = item.url  # the same item, whatever links the page has
             _store(db, source, [e], out)
+        if spx_read and item.performances:  # CC-328: what refused stays on the item, whatever this read found
+            item.dates_note = "\n".join([f"Exact dates read from {item.url} (Spektrix Link)", *_refused_lines(item.dates_note)])[:1000]
         live = db.get(Event, item.event_id) if item.event_id else None
         wants_now = wants_dates(item)  # CC-312: after the own page's reading was stored: it may have given the dates
-        if wants_now and not festival and not (live is not None and live.show_run_exact):  # a person's Show Run is theirs: nothing would be proposed
+        if blank:  # CC-328: no page to read, so no tickets page to look for either
+            pass
+        elif wants_now and not festival and not (live is not None and live.show_run_exact):  # a person's Show Run is theirs: nothing would be proposed
             _read_tickets(db, client, item, source, page, today, out)  # CC-302: still no exact dates
         elif wants_now and not festival and not getattr(item, "dates_note", ""):
             item.dates_note = "Its Show Run was set by a person, so dates found are not proposed"
@@ -244,6 +267,7 @@ def _say_why(item: DiscoveredItem, wants: bool, why: str) -> None:
         item.dates_note = why[:MAX_REFUSED]
 
 
+BLANK_NOTE = "Its page is blank without JavaScript"  # CC-328: Claude is never paid to read a page with no text
 FESTIVAL_NOTE = "A festival or series: its works are separate events"
 MIN_WORKS = 2  # CC-302: a page with this many separate works with dates is a festival or series
 MAX_WORKS = 12
@@ -307,6 +331,7 @@ def _look_for_dates(db, client, item: DiscoveredItem, source: DiscoverySource, p
     link = links[pick][0]
     try:
         tpage = web.fetch(link)
+        sp = spektrix.read(tpage, source.kind.value, item.title, _same_show)  # CC-328: Spektrix Link: its files, not its empty page
     except web.Blocked as e:
         line = f"Refused: {link}: {e}"[:MAX_REFUSED]
         item.dates_note = "\n".join([*keep.splitlines()[-2:], line])  # the last three refusals
@@ -318,8 +343,16 @@ def _look_for_dates(db, client, item: DiscoveredItem, source: DiscoverySource, p
         return False  # CC-304: a failure that may pass: the next look tries it again
     data = [e for e in events_in(tpage.text, tpage.url, source.kind.value) if _same_show(e.title, item.title)]
     found = data[0].performances if data else []
-    if not found:
-        text, _ = page_text(tpage.text, tpage.url)
+    text, _ = page_text(tpage.text, tpage.url)
+    if sp is not None:
+        item.spektrix_looked_at = utcnow()
+        found = sp[0].performances if sp else []
+        out.notes.append("dates read from Spektrix Link: no AI needed")
+    elif not found and not text.strip():
+        item.dates_note = "\n".join([f"Read {link}: its page is blank without JavaScript", *keep.splitlines()])[:1000]
+        out.notes.append(f"dates page not sent to Claude: {link} is blank without JavaScript")
+        return
+    elif not found:
         try:
             reading, tin, tout = read_page(client, source.name, source.kind.value, tpage.url, text, today, TICKETS_PAGE_NOTE)
         except ReadFailed as e:
@@ -389,6 +422,9 @@ def _stronger_look(db, client, item: DiscoveredItem, source: DiscoverySource, pa
             break
         links = [(u, t) for u, t in links_of(cur.text, cur.url, True, STRONG_LINKS) if u not in read and u not in refused]
         text, _ = page_text(cur.text, cur.url)
+        if not text.strip() and not links:  # CC-328: a blank page gives the model nothing to read or choose
+            out.notes.append(f"stronger read {len(read)}: {cur.url[:80]}: blank without JavaScript, not sent")
+            break
         try:
             step, tin, tout = read_strong_step(client, today, item.title, read, cur.url, text, links, left)
         except ReadFailed as e:  # the tokens are spent, the reply is no use
@@ -421,6 +457,21 @@ def _stronger_look(db, client, item: DiscoveredItem, source: DiscoverySource, pa
         except web.FetchError as e:
             out.notes.append(f"Couldn't read {nxt}: {e}"[:MAX_REFUSED])
             continue
+        try:
+            sp = spektrix.read(cur, source.kind.value, item.title, _same_show)  # CC-328
+        except web.Blocked as e:
+            line = f"Refused: {nxt}: {e}"[:MAX_REFUSED]
+            keep = "\n".join([*keep.splitlines()[-2:], line]); refused.add(nxt)
+            out.notes.append(f"dates page not read: {line}")
+            continue
+        except web.FetchError as e:
+            out.notes.append(f"Couldn't read {nxt}: {e}"[:MAX_REFUSED])
+            continue
+        if sp is not None:
+            item.spektrix_looked_at = utcnow()
+            if sp and sp[0].performances:
+                found, link = sp[0].performances, cur.url
+            break  # its page has nothing more to choose from
         data = [e for e in events_in(cur.text, cur.url, source.kind.value) if _same_show(e.title, item.title)]
         if data and data[0].performances:  # the page's own event data: no more to ask the model
             found, link = data[0].performances, cur.url
@@ -441,6 +492,10 @@ def _same_show(a: str, b: str) -> bool:
     return len(na) > 5 and len(nb) > 5 and (na in nb or nb in na)
 
 
+def _refused_lines(note: str) -> list[str]:
+    return [line for line in note.splitlines() if line.startswith("Refused: ")]
+
+
 def _refused_links(note: str) -> set[str]:
     """The addresses an item's note says refused (one 'Refused: <address>: <why>' per line)."""
     return {line[len("Refused: "):].split(": ", 1)[0] for line in note.splitlines() if line.startswith("Refused: ")}
@@ -450,6 +505,8 @@ def _read_and_log(db, client, item: DiscoveredItem, today: date, mark: str) -> t
     """CC-304: one event page, logged and committed at once. The stronger look's budget guard reads the month's logged spend, so
     a batch that logged only at its end would let each show see none of the others' spend."""
     source, out = read_event_page(db, client, item, today, mark)
+    if out.status == "ok" and item.spektrix_looked_at is None:
+        item.spektrix_looked_at = utcnow()  # CC-328: that read checked its own page and its dates page for Spektrix Link already
     log(db, source, out, what="detail")
     db.commit()
     return source, out
@@ -522,6 +579,61 @@ def check_details(db, client, today: date, limit: int = DETAIL_LIMIT) -> list[tu
     return done
 
 
+SPEKTRIX_LOOKS_PER_RUN = 6  # CC-328: items given their one Spektrix Link look per hourly run (no tokens, but each look is a few polite requests)
+_LINK_IN_NOTE = re.compile(r"https?://\S+?(?=: |\s|$)")
+
+
+def check_spektrix(db, today: date) -> list[tuple[DiscoverySource, Outcome]]:
+    """CC-328: an item that still wants exact dates, already has a dates note (so nothing would read it again) and hasn't had the
+    Spektrix Link look gets it once: its own page, then the dates pages its note names, are tried as Spektrix Link pages. No Claude
+    calls, so the budget doesn't gate it. Every item is marked looked at (a transient failure excepted, which tries again)."""
+    items = db.scalars(select(DiscoveredItem).join(DiscoverySource)
+                       .where(DiscoveredItem.status.in_(["new", "listed", "update", "approved"]), DiscoveredItem.url != "",
+                              DiscoveredItem.dates_note != "", DiscoveredItem.dates_note != FESTIVAL_NOTE,
+                              DiscoveredItem.spektrix_looked_at.is_(None), DiscoverySource.active, DiscoverySource.reader == "claude")
+                       .order_by(DiscoveredItem.first_seen_at)).all()
+    done = []
+    for item in items:
+        if len(done) >= SPEKTRIX_LOOKS_PER_RUN:
+            break
+        if not wants_dates(item):
+            continue
+        source, out = db.get(DiscoverySource, item.source_id), Outcome(status="ok")
+        try:
+            _spektrix_look(db, item, source, out)
+        except Exception as e:  # noqa: BLE001 - one item must not stop the rest
+            out.status, out.notes = "error", [f"{type(e).__name__}: {e}"[:300]]
+        item.spektrix_looked_at = utcnow()  # once, whatever came of it: a failing page is never asked again every hour (the 60/45-day reads still try)
+        out.notes.insert(0, f"{item.title}: Spektrix Link look")
+        log(db, source, out, what="detail")
+        db.commit()
+        done.append((source, out))
+    return done
+
+
+def _spektrix_look(db, item: DiscoveredItem, source: DiscoverySource, out: Outcome) -> None:
+    """The item's own page, then each address its dates note names, until one is a Spektrix Link page. Dates found are settled as
+    any look's are (a live event's wait in review as an update). A refusal is that address's: the next is tried."""
+    keep = "\n".join(_refused_lines(item.dates_note))
+    refused = _refused_links(item.dates_note)  # a refused page is never asked again
+    for url in dict.fromkeys([item.url, *_LINK_IN_NOTE.findall(item.dates_note)]):
+        if url in refused or (url == item.url and (not on_source_site(url, source) or "Its page was not read" in item.dates_note)):
+            continue
+        try:
+            page = web.fetch(url, ai=False)
+            found = spektrix.read(page, source.kind.value, item.title, _same_show)
+        except (web.Blocked, web.FetchError) as e:  # that address's: the next is tried
+            out.notes.append(f"not read: {url}: {e}"[:MAX_REFUSED])
+            continue
+        if found is None:
+            continue
+        shows = found[0].performances if found else []
+        out.notes.append(f"dates read from Spektrix Link: {len(shows)} shows")
+        _settle(db, item, shows, url, keep, " (Spektrix Link)")
+        return
+    out.notes.append("no Spektrix Link page")
+
+
 def log(db, source: DiscoverySource, out: Outcome, what: str = "source") -> None:
     db.add(DiscoveryCheck(source_id=source.id, what=what, status=out.status, new_items=out.new, updates=out.updates,
                           skipped=out.skipped, pages_read=out.pages_read, input_tokens=out.tokens_in,
@@ -580,6 +692,11 @@ def _event_pages(db, client, today: date, results: list) -> None:
         results.append((source.name + " (event page)", out))
 
 
+def _spektrix_looks(db, today: date, results: list) -> None:
+    for source, out in check_spektrix(db, today):  # already logged
+        results.append((source.name + " (Spektrix Link)", out))
+
+
 def _found_pictures(db, results: list) -> None:
     for name, status, note in add_item_pictures(db):  # CC-310: found items, before anyone reviews them
         results.append((name + " (found picture)", Outcome(status=status, notes=[note])))
@@ -608,6 +725,7 @@ def run(db, client, today: date, only: int | None = None, force: bool = False, s
     _step(db, "Sources", results, say, lambda r: _sources(db, client, today, only, force, r))
     if only is None:
         _step(db, "Event pages", results, say, lambda r: _event_pages(db, client, today, r))
+        _step(db, "Spektrix Link", results, say, lambda r: _spektrix_looks(db, today, r))  # CC-328
         _step(db, "Found pictures", results, say, lambda r: _found_pictures(db, r))
         _step(db, "Live-event pictures", results, say, lambda r: _live_pictures(db, r))
         _step(db, "Photo sweep", results, say, lambda r: _photo_sweep(db, r))

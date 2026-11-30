@@ -44,7 +44,7 @@ def test_an_item_with_an_end_date_and_no_start_date_is_read_as_already_open(db, 
 
 # ---- criteria 2 and 3: every step on its own ----------------------------------------------------------------
 
-STEPS = ["_sources", "_event_pages", "_found_pictures", "_live_pictures", "_photo_sweep", "_budget_alert"]
+STEPS = ["_sources", "_event_pages", "_spektrix_looks", "_found_pictures", "_live_pictures", "_photo_sweep", "_budget_alert"]
 
 
 @pytest.mark.parametrize("broken", STEPS)
@@ -61,7 +61,7 @@ def test_a_failing_step_is_rolled_back_and_the_others_still_run(db, monkeypatch,
     said = []
     results = run(db, None, TODAY, say=said.append)
     assert ran == STEPS  # every step was tried, in order
-    assert [n for n, o in results if o.status == "failed"] == [{"_sources": "Sources", "_event_pages": "Event pages",
+    assert [n for n, o in results if o.status == "failed"] == [{"_sources": "Sources", "_event_pages": "Event pages", "_spektrix_looks": "Spektrix Link",
             "_found_pictures": "Found pictures", "_live_pictures": "Live-event pictures", "_photo_sweep": "Photo sweep",
             "_budget_alert": "Budget alert"}[broken]]
     assert "boom" in [o for n, o in results if o.status == "failed"][0].notes[0]
@@ -186,7 +186,7 @@ def test_a_run_with_nothing_due_still_says_every_step_in_order(db):
     said = []
     run(db, None, TODAY, say=said.append)
     names = [n for n, _ in said]
-    steps = ["Sources", "Event pages", "Found pictures", "Live-event pictures", "Photo sweep", "Budget alert"]
+    steps = ["Sources", "Event pages", "Spektrix Link", "Found pictures", "Live-event pictures", "Photo sweep", "Budget alert"]
     assert [n for n in names if n in steps] == steps  # a step with no rows of its own says "nothing to do"
     assert dict(said)["Budget alert"].notes == ["nothing to do"]
 
