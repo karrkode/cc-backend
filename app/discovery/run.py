@@ -689,6 +689,11 @@ def _event_pages(db, client, today: date, results: list) -> None:
         results.append((source.name + " (event page)", out))
 
 
+def _spektrix_looks(db, today: date, results: list) -> None:
+    for source, out in check_spektrix(db, today):  # already logged
+        results.append((source.name + " (Spektrix Link)", out))
+
+
 def _found_pictures(db, results: list) -> None:
     for name, status, note in add_item_pictures(db):  # CC-310: found items, before anyone reviews them
         results.append((name + " (found picture)", Outcome(status=status, notes=[note])))
@@ -717,7 +722,7 @@ def run(db, client, today: date, only: int | None = None, force: bool = False, s
     _step(db, "Sources", results, say, lambda r: _sources(db, client, today, only, force, r))
     if only is None:
         _step(db, "Event pages", results, say, lambda r: _event_pages(db, client, today, r))
-        _step(db, "Spektrix Link", results, say, lambda r: r.extend((s.name + " (Spektrix Link)", o) for s, o in check_spektrix(db, today)))
+        _step(db, "Spektrix Link", results, say, lambda r: _spektrix_looks(db, today, r))  # CC-328
         _step(db, "Found pictures", results, say, lambda r: _found_pictures(db, r))
         _step(db, "Live-event pictures", results, say, lambda r: _live_pictures(db, r))
         _step(db, "Photo sweep", results, say, lambda r: _photo_sweep(db, r))
