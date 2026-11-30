@@ -4,6 +4,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlparse
 
 import pytest
 from sqlalchemy import select
@@ -123,7 +124,8 @@ def test_a_refusal_is_the_callers_and_nothing_but_the_apps_files_are_asked_for(p
         spektrix.read(shell(OWN), "theater")
     serve(served)
     spektrix.read(shell(OWN), "theater"), spektrix.read(shell(LIST), "theater", "6 Years Old", _same_show)
-    assert all(u.startswith(APP) for u, _ in calls) and not any("system.spektrix.com" in u for u, _ in calls)
+    hosts = {urlparse(u).hostname for u, _ in calls}
+    assert hosts == {"app.spektrix-link.com"} and all(u.startswith(APP) for u, _ in calls)  # so system.spektrix.com is never asked
 
 
 def test_what_goes_into_a_path_is_checked(pages):  # noqa: F811
