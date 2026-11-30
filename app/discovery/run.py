@@ -185,7 +185,7 @@ def check_source(db, source: DiscoverySource, client, today: date) -> Outcome:
 
 def read_event_page(db, client, item: DiscoveredItem, today: date, mark: str) -> tuple[DiscoverySource, Outcome]:
     """Read one found event's own page (its schema.org data first, Claude only when that's incomplete) and store what it says."""
-    source, out, festival, blank = db.get(DiscoverySource, item.source_id), Outcome(status="ok"), False, False
+    source, out, festival, blank, spx_read = db.get(DiscoverySource, item.source_id), Outcome(status="ok"), False, False, False
     wants = wants_dates(item)
     try:
         if not on_source_site(item.url, source):  # CC-189: a link stored before these were limited to the source's site
@@ -203,7 +203,7 @@ def read_event_page(db, client, item: DiscoveredItem, today: date, mark: str) ->
                 e.title = item.title  # the same item, whatever Spektrix calls the show
             if same:
                 out.notes.append("read from Spektrix Link: no AI needed")
-                item.dates_note = f"Exact dates read from {item.url} (Spektrix Link)"
+                spx_read = True
             else:
                 out.notes.append("Spektrix Link lists no dates for this show")
                 blank = True  # its page has nothing more to look at
@@ -226,6 +226,8 @@ def read_event_page(db, client, item: DiscoveredItem, today: date, mark: str) ->
         for e in same[:1]:
             e.url = item.url  # the same item, whatever links the page has
             _store(db, source, [e], out)
+        if spx_read and item.performances:  # CC-328: what refused stays on the item, whatever this read found
+            item.dates_note = "\n".join([f"Exact dates read from {item.url} (Spektrix Link)", *_refused_lines(item.dates_note)])[:1000]
         live = db.get(Event, item.event_id) if item.event_id else None
         wants_now = wants_dates(item)  # CC-312: after the own page's reading was stored: it may have given the dates
         if blank:  # CC-328: no page to read, so no tickets page to look for either
@@ -490,6 +492,10 @@ def _same_show(a: str, b: str) -> bool:
     return len(na) > 5 and len(nb) > 5 and (na in nb or nb in na)
 
 
+def _refused_lines(note: str) -> list[str]:
+    return [line for line in note.splitlines() if line.startswith("Refused: ")]
+
+
 def _refused_links(note: str) -> set[str]:
     """The addresses an item's note says refused (one 'Refused: <address>: <why>' per line)."""
     return {line[len("Refused: "):].split(": ", 1)[0] for line in note.splitlines() if line.startswith("Refused: ")}
@@ -595,13 +601,9 @@ def check_spektrix(db, today: date) -> list[tuple[DiscoverySource, Outcome]]:
         source, out = db.get(DiscoverySource, item.source_id), Outcome(status="ok")
         try:
             _spektrix_look(db, item, source, out)
-            item.spektrix_looked_at = utcnow()
-        except web.FetchError as e:  # not now: the next hourly run tries again (a 404 is an answer, though)
-            out.status, out.notes = "error", [str(e)[:300]]
-            if isinstance(e, web.NotFound):
-                item.spektrix_looked_at = utcnow()
         except Exception as e:  # noqa: BLE001 - one item must not stop the rest
             out.status, out.notes = "error", [f"{type(e).__name__}: {e}"[:300]]
+        item.spektrix_looked_at = utcnow()  # once, whatever came of it: a failing page is never asked again every hour (the 60/45-day reads still try)
         out.notes.insert(0, f"{item.title}: Spektrix Link look")
         log(db, source, out, what="detail")
         db.commit()
@@ -612,14 +614,15 @@ def check_spektrix(db, today: date) -> list[tuple[DiscoverySource, Outcome]]:
 def _spektrix_look(db, item: DiscoveredItem, source: DiscoverySource, out: Outcome) -> None:
     """The item's own page, then each address its dates note names, until one is a Spektrix Link page. Dates found are settled as
     any look's are (a live event's wait in review as an update). A refusal is that address's: the next is tried."""
-    keep = "\n".join(line for line in item.dates_note.splitlines() if line.startswith("Refused: "))
+    keep = "\n".join(_refused_lines(item.dates_note))
+    refused = _refused_links(item.dates_note)  # a refused page is never asked again
     for url in dict.fromkeys([item.url, *_LINK_IN_NOTE.findall(item.dates_note)]):
-        if url == item.url and not on_source_site(url, source):
+        if url in refused or (url == item.url and (not on_source_site(url, source) or "Its page was not read" in item.dates_note)):
             continue
         try:
             page = web.fetch(url, ai=False)
             found = spektrix.read(page, source.kind.value, item.title, _same_show)
-        except web.Blocked as e:
+        except (web.Blocked, web.FetchError) as e:  # that address's: the next is tried
             out.notes.append(f"not read: {url}: {e}"[:MAX_REFUSED])
             continue
         if found is None:

@@ -16,6 +16,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import fetch as web
 from .jsonld import BY_SOURCE
+from .pagetext import page_text
+from .rules import norm_title
 from .readers import FoundEvent, Performance
 
 BASE = "https://app.spektrix-link.com/"
@@ -49,13 +51,13 @@ def _client(host: str) -> str | None:
     except web.NotFound:
         return None
     client = config.get("client") if isinstance(config, dict) else None
-    return client if isinstance(client, str) and _CLIENT.match(client) else None
+    return client if isinstance(client, str) and _CLIENT.fullmatch(client) else None
 
 
 def _event_id(url: str) -> str | None:
     """The EventId of an EventAvailability?EventId=… page (any case of the name), when it is a plain number."""
     for k, v in parse_qs(urlsplit(url).query).items():
-        if k.lower() == "eventid" and v and _EVENT_ID.match(v[0]):
+        if k.lower() == "eventid" and v and _EVENT_ID.fullmatch(v[0]):
             return v[0]
     return None
 
@@ -95,8 +97,10 @@ def read(page: web.Page, source_kind: str, title: str = "", same: Callable[[str,
     title, only the show `same(found title, title)` accepts. [] when it is Spektrix Link but names no show with dates.
     web.Blocked (a refusal) and web.FetchError (not now) are the caller's."""
     host = (urlsplit(page.url).hostname or "").lower()
-    if not is_spektrix_link(page.text) or not _HOST.match(host):
+    if not is_spektrix_link(page.text) or not _HOST.fullmatch(host):
         return None
+    if page_text(page.text, page.url)[0].strip():  # a Link page is always blank: a readable page that loads Spektrix's widgets is read as before,
+        return None                                # and it must not fail because the app is down
     client = _client(host)
     if client is None:
         return None
@@ -109,9 +113,12 @@ def read(page: web.Page, source_kind: str, title: str = "", same: Callable[[str,
         return [found] if found and found.performances else []
     listed = _get(f"clients/{client}/eventsView.json")
     out: list[FoundEvent] = []
-    for e in listed if isinstance(listed, list) else []:
-        name = e.get("name") if isinstance(e, dict) else None
-        if not isinstance(name, str) or (title and not (same(name, title) if same else name.strip() == title.strip())):
+    entries = [e for e in listed if isinstance(e, dict) and isinstance(e.get("name"), str)] if isinstance(listed, list) else []
+    if title:  # the show named exactly first: "X: Student Matinee" listed before "X" must not give X its dates
+        entries.sort(key=lambda e: norm_title(e["name"]) != norm_title(title))
+    for e in entries:
+        name = e["name"]
+        if title and not (same(name, title) if same else name.strip() == title.strip()):
             continue
         found = _found(e, e.get("availableInstanceDates") or [], source_kind)
         number = re.match(r"[0-9]{1,12}(?=[A-Za-z])", str(e.get("id") or ""))  # "4801ANHP…" is event 4801

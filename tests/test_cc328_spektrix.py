@@ -245,11 +245,44 @@ def test_the_look_follows_a_dates_page_the_note_names_and_marks_a_page_that_isnt
     assert rows[0][1].notes[-1] == "no Spektrix Link page" and other.spektrix_looked_at is not None
 
 
-def test_a_transient_failure_is_tried_again_and_an_item_without_a_note_isnt_looked_at(db, pages):  # noqa: F811
-    served, _ = pages
+def test_a_failing_page_is_looked_at_once_not_every_hour_and_an_item_without_a_note_isnt_looked_at(db, pages):  # noqa: F811
+    served, calls = pages
     served[OWN] = web.FetchError("purchase.goodman.example didn't answer in time")
     _, item = a_gilgamesh(db, note="No tickets or calendar link on its page")
     rows = check_spektrix(db, TODAY)
-    assert rows[0][1].status == "error" and item.spektrix_looked_at is None  # tomorrow's hour tries again
-    item.dates_note = ""
-    assert check_spektrix(db, TODAY) == []  # never looked at: the normal first look does it
+    assert rows[0][1].notes[-1] == "no Spektrix Link page" and item.spektrix_looked_at is not None  # not asked again next hour
+    n = len(calls)
+    assert check_spektrix(db, TODAY) == [] and len(calls) == n
+    item.dates_note, item.spektrix_looked_at = "", None
+    assert check_spektrix(db, TODAY) == []  # no note: the normal first look does it
+
+
+def test_a_refused_page_is_not_asked_again(db, pages):  # noqa: F811
+    served, calls = pages
+    serve(served)
+    served["https://goodman.example/gilgamesh"] = web.Blocked("refused (HTTP 403)")
+    served[LIST] = web.Blocked("refused (HTTP 403)")
+    _, item = a_gilgamesh(db, "https://goodman.example/gilgamesh", note=f"Refused: {LIST}: refused (HTTP 403)")
+    check_spektrix(db, TODAY)
+    assert LIST not in [u for u, _ in calls]
+    item.spektrix_looked_at, item.dates_note = None, "Its page was not read: refused (HTTP 403)"
+    n = len(calls)
+    check_spektrix(db, TODAY)
+    assert len(calls) == n  # its own page said no too
+
+
+def test_a_readable_page_that_loads_spektrix_widgets_never_waits_on_the_app(db, pages):  # noqa: F811
+    served, calls = pages
+    served[APP + "websites/purchase_goodman_example/config.json"] = web.FetchError("app.spektrix-link.com didn't answer in time")
+    page = web.Page(url=OWN, status=200, text=SHELL.replace('<div id="root"></div>', "<h1>The Epic of Gilgamesh</h1><p>March 11</p>"))
+    assert spektrix.read(page, "theater") is None and calls == []  # readable: not a Link page, no request at all
+
+
+def test_the_show_named_exactly_beats_one_that_only_contains_its_name(pages):  # noqa: F811
+    served, _ = pages
+    serve(served)
+    view = json.loads(load("events_view.json"))
+    matinee = {**view[1], "name": "The Epic of Gilgamesh: Student Matinee", "id": "9901ANX", "availableInstanceDates": ["2027-03-20T10:00:00"]}
+    served[APP + "clients/greenhousetheatercenter/eventsView.json"] = {"html": json.dumps([matinee, *view])}
+    found = spektrix.read(shell(LIST), "theater", "The Epic of Gilgamesh", _same_show)
+    assert [e.title for e in found] == ["The Epic of Gilgamesh"]
