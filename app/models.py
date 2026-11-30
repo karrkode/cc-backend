@@ -879,6 +879,8 @@ class DiscoveredItem(Base):
     dates_note: Mapped[str] = mapped_column(String(1000), default="", server_default="")
     # CC-304: when the stronger model last looked for this show's dates. One look per show: it's the costly one
     strong_looked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # CC-328: when its pages were last checked for Spektrix Link dates (spektrix.py): once per item, whatever they said
+    spektrix_looked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     weeks: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")  # some weeks of the month only, as on events
     # CC-310: the candidate picture the admin sees before approving (copied to our storage, never hotlinked), why there
     # isn't one, and whether the admin chose (uploaded or removed): then sourcing never touches it

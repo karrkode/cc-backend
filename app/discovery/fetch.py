@@ -54,6 +54,10 @@ class FetchError(Exception):
     """Couldn't get the page this time (network, timeout, 5xx). Worth trying again later."""
 
 
+class NotFound(FetchError):
+    """CC-328: a real 404 or 410: the file isn't there (a site's Spektrix Link config file says whether it's one)."""
+
+
 class BadAddress(FetchError):
     """CC-320: the address can't be written as a web address (a host that can't be encoded, say)."""
 
@@ -344,7 +348,7 @@ def _refused(e: urllib.error.HTTPError, url: str = "", what: str = "page") -> Ex
     if e.code in (401, 403, 451):
         return Blocked(f"{host} refused the request (HTTP {e.code})")
     if e.code in (404, 410):
-        return FetchError(f"{what} not found (HTTP {e.code}): the address may have changed")
+        return NotFound(f"{what} not found (HTTP {e.code}): the address may have changed")
     return FetchError(f"{host} answered HTTP {e.code}")
 
 

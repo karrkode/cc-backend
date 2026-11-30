@@ -287,6 +287,13 @@ app/discovery/       event discovery: polite fetching, page text, readers (Art I
                      what a found event still needs (needs.py: a date, show days; CC-88)
                      CC-320: robots.txt on a separate picture server answering 4xx (not 429) means "no rules"; a 429, 5xx or timeout
                      means "not now"; a picture on the page's own server keeps the page rule (fetch.py, pictures.py)
+                     CC-328: a Spektrix Link ticket page (Greenhouse, Lookingglass) is an empty page that JavaScript fills in, so its dates are read
+                     from the app's public files instead, with no Claude call (spektrix.py): the page loads webcomponents.spektrix.com and
+                     websites/<host, dots as underscores>/config.json on app.spektrix-link.com names the client; an EventAvailability?EventId= page
+                     is that show's events/<EventId>.json (cancelled nights left out), any other page is eventsView.json, matched by the show's
+                     title. Only app.spektrix-link.com is asked, through the polite fetch; system.spektrix.com is never fetched. A page with no
+                     readable text is never sent to Claude ("Its page is blank without JavaScript"). An item already waiting with a dates note gets
+                     one more look in the hourly run (check_spektrix, marked by discovered_items.spektrix_looked_at)
 scripts/dev_users.py the local test accounts (ENV=local only)
 scripts/show_run_report.py  read-only report on the Show Run migration (CC-301): what 0060 copies, and after it the events whose opening or closing differs from their first or last show
 scripts/seed_show_run_qa.py  the local "Show Run QA" event, 37 shows, for trying the editor by hand (CC-301; ENV=local only)
